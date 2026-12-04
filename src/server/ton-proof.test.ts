@@ -81,12 +81,32 @@ describe("verifyTonProof", () => {
     await expect(verifyTonProof(request, options)).resolves.toBe(request.address);
   });
 
-  it("falls back to the on-chain key for rotated wallets", async () => {
+  it("uses the on-chain key for rotated wallets", async () => {
     const keys = generateKeyPairSync("ed25519");
     const request = walletProof(42, domain, keys, randomBytes(32));
     await expect(verifyTonProof(request, options)).rejects.toThrow("signature is invalid");
     await expect(
-      verifyTonProof(request, { ...options, fetchPublicKey: async () => rawKey(keys.publicKey) })
+      verifyTonProof(request, {
+        ...options,
+        fetchWalletKey: async () => ({ deployed: true, publicKey: rawKey(keys.publicKey) })
+      })
+    ).resolves.toBe(request.address);
+  });
+
+  it("rejects the original key after the wallet rotated it", async () => {
+    const request = walletProof();
+    await expect(
+      verifyTonProof(request, {
+        ...options,
+        fetchWalletKey: async () => ({ deployed: true, publicKey: randomBytes(32) })
+      })
+    ).rejects.toThrow("signature is invalid");
+  });
+
+  it("uses the stateInit key for undeployed wallets", async () => {
+    const request = walletProof();
+    await expect(
+      verifyTonProof(request, { ...options, fetchWalletKey: async () => ({ deployed: false }) })
     ).resolves.toBe(request.address);
   });
 

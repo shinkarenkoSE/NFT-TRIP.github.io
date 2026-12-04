@@ -12,7 +12,6 @@ export class TonProofError extends Error {}
 
 export interface TonProofRequest {
   address: string;
-  chain?: "-239" | "-3";
   walletStateInit: string;
   proof: {
     timestamp: number;
@@ -69,35 +68,57 @@ function candidatePublicKeys(stateInit: ReturnType<typeof loadStateInit>): Buffe
   );
 }
 
-export type PublicKeyFetcher = (
-  address: Address,
-  chain: TonProofRequest["chain"]
-) => Promise<Buffer | undefined>;
+export type TonNetwork = "mainnet" | "testnet";
 
-export const fetchWalletPublicKey: PublicKeyFetcher = async (address, chain) => {
-  const host = chain === "-3" ? "testnet.toncenter.com" : "toncenter.com";
-  try {
-    const response = await fetch(`https://${host}/api/v2/runGetMethod`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        address: address.toRawString(),
-        method: "get_public_key",
-        stack: []
-      }),
-      signal: AbortSignal.timeout(5000)
-    });
-    const body = (await response.json()) as {
-      ok?: boolean;
-      result?: { exit_code?: number; stack?: [string, string][] };
-    };
-    const value = body.result?.stack?.[0]?.[1];
-    if (!body.ok || body.result?.exit_code !== 0 || !value) return undefined;
-    return Buffer.from(BigInt(value).toString(16).padStart(64, "0"), "hex");
-  } catch {
-    return undefined;
-  }
+export type WalletKeyLookup =
+  | { deployed: false }
+  | { deployed: true; publicKey?: Buffer };
+
+export type WalletKeyFetcher = (address: Address) => Promise<WalletKeyLookup>;
+
+export const TON_CHAIN_IDS: Record<TonNetwork, "-239" | "-3"> = {
+  mainnet: "-239",
+  testnet: "-3"
 };
+
+export function createToncenterKeyFetcher(network: TonNetwork): WalletKeyFetcher {
+  const baseUrl = `https://${network === "testnet" ? "testnet." : ""}toncenter.com/api/v2`;
+
+  async function call<T>(path: string, init?: RequestInit): Promise<T> {
+    try {
+      const response = await fetch(`${baseUrl}/${path}`, {
+        ...init,
+        signal: AbortSignal.timeout(5000)
+      });
+      const body = (await response.json()) as { ok?: boolean; result?: T };
+      if (!body.ok || body.result === undefined) throw new Error("toncenter error");
+      return body.result;
+    } catch {
+      throw new TonProofError("Could not check the wallet on TON. Try again later");
+    }
+  }
+
+  return async (address) => {
+    const raw = address.toRawString();
+    const state = await call<string>(`getAddressState?address=${encodeURIComponent(raw)}`);
+    if (state !== "active") return { deployed: false };
+
+    const result = await call<{ exit_code?: number; stack?: [string, string][] }>(
+      "runGetMethod",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ address: raw, method: "get_public_key", stack: [] })
+      }
+    );
+    const value = result.stack?.[0]?.[1];
+    if (result.exit_code !== 0 || !value) return { deployed: true };
+    return {
+      deployed: true,
+      publicKey: Buffer.from(BigInt(value).toString(16).padStart(64, "0"), "hex")
+    };
+  };
+}
 
 function verifySignature(digest: Buffer, signature: Buffer, publicKey: Buffer): boolean {
   return verify(
@@ -119,7 +140,7 @@ export async function verifyTonProof(
     telegramId: number;
     domain: string;
     nowSeconds?: number;
-    fetchPublicKey?: PublicKeyFetcher;
+    fetchWalletKey?: WalletKeyFetcher;
   }
 ): Promise<string> {
   const now = options.nowSeconds ?? Math.floor(Date.now() / 1000);
@@ -173,14 +194,13 @@ export async function verifyTonProof(
     .digest();
   const signature = Buffer.from(proof.signature, "base64");
 
-  let verified = candidatePublicKeys(stateInit).some((publicKey) =>
-    verifySignature(digest, signature, publicKey)
-  );
-  if (!verified && options.fetchPublicKey) {
-    // Wallets that rotate keys keep the current one only in on-chain state.
-    const liveKey = await options.fetchPublicKey(address, request.chain);
-    verified = liveKey?.length === 32 && verifySignature(digest, signature, liveKey);
-  }
+  // A deployed wallet may have rotated its key, so its live key takes precedence over stateInit.
+  const lookup = await options.fetchWalletKey?.(address);
+  const publicKeys =
+    lookup?.deployed && lookup.publicKey?.length === 32
+      ? [lookup.publicKey]
+      : candidatePublicKeys(stateInit);
+  const verified = publicKeys.some((publicKey) => verifySignature(digest, signature, publicKey));
   if (!verified) {
     throw new TonProofError("Wallet signature is invalid");
   }

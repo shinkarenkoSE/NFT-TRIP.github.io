@@ -12,6 +12,7 @@ const schema = z.object({
     .url()
     .default("http://localhost:5173")
     .transform((value) => value.replace(/\/+$/, "")),
+  TON_NETWORK: z.enum(["mainnet", "testnet"]).default("mainnet"),
   PORT: z.coerce.number().int().positive().default(3000),
   DATA_FILE: z.string().default("./data/users.json"),
   ALLOW_DEMO_AUTH: z
