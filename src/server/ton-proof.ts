@@ -12,6 +12,7 @@ export class TonProofError extends Error {}
 
 export interface TonProofRequest {
   address: string;
+  chain?: "-239" | "-3";
   walletStateInit: string;
   proof: {
     timestamp: number;
@@ -22,8 +23,8 @@ export interface TonProofRequest {
 }
 
 export const PROOF_TTL_SECONDS = 15 * 60;
-// Wallet v1/v2, v3/v4 and v5 store the public key after these many bits of data.
-const PUBLIC_KEY_OFFSETS = [32, 64, 65];
+// Wallet v1/v2, v3/v4, v5 and Telegram Wallet store the public key after these many bits of data.
+const PUBLIC_KEY_OFFSETS = [32, 64, 65, 72];
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 function sign(secret: string, body: string): Buffer {
@@ -68,10 +69,59 @@ function candidatePublicKeys(stateInit: ReturnType<typeof loadStateInit>): Buffe
   );
 }
 
-export function verifyTonProof(
+export type PublicKeyFetcher = (
+  address: Address,
+  chain: TonProofRequest["chain"]
+) => Promise<Buffer | undefined>;
+
+export const fetchWalletPublicKey: PublicKeyFetcher = async (address, chain) => {
+  const host = chain === "-3" ? "testnet.toncenter.com" : "toncenter.com";
+  try {
+    const response = await fetch(`https://${host}/api/v2/runGetMethod`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        address: address.toRawString(),
+        method: "get_public_key",
+        stack: []
+      }),
+      signal: AbortSignal.timeout(5000)
+    });
+    const body = (await response.json()) as {
+      ok?: boolean;
+      result?: { exit_code?: number; stack?: [string, string][] };
+    };
+    const value = body.result?.stack?.[0]?.[1];
+    if (!body.ok || body.result?.exit_code !== 0 || !value) return undefined;
+    return Buffer.from(BigInt(value).toString(16).padStart(64, "0"), "hex");
+  } catch {
+    return undefined;
+  }
+};
+
+function verifySignature(digest: Buffer, signature: Buffer, publicKey: Buffer): boolean {
+  return verify(
+    null,
+    digest,
+    createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, publicKey]),
+      format: "der",
+      type: "spki"
+    }),
+    signature
+  );
+}
+
+export async function verifyTonProof(
   request: TonProofRequest,
-  options: { secret: string; telegramId: number; domain: string; nowSeconds?: number }
-): string {
+  options: {
+    secret: string;
+    telegramId: number;
+    domain: string;
+    nowSeconds?: number;
+    fetchPublicKey?: PublicKeyFetcher;
+  }
+): Promise<string> {
   const now = options.nowSeconds ?? Math.floor(Date.now() / 1000);
   const { proof } = request;
 
@@ -123,18 +173,14 @@ export function verifyTonProof(
     .digest();
   const signature = Buffer.from(proof.signature, "base64");
 
-  const verified = candidatePublicKeys(stateInit).some((publicKey) =>
-    verify(
-      null,
-      digest,
-      createPublicKey({
-        key: Buffer.concat([ED25519_SPKI_PREFIX, publicKey]),
-        format: "der",
-        type: "spki"
-      }),
-      signature
-    )
+  let verified = candidatePublicKeys(stateInit).some((publicKey) =>
+    verifySignature(digest, signature, publicKey)
   );
+  if (!verified && options.fetchPublicKey) {
+    // Wallets that rotate keys keep the current one only in on-chain state.
+    const liveKey = await options.fetchPublicKey(address, request.chain);
+    verified = liveKey?.length === 32 && verifySignature(digest, signature, liveKey);
+  }
   if (!verified) {
     throw new TonProofError("Wallet signature is invalid");
   }

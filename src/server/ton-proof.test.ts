@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { beginCell, contractAddress, storeStateInit } from "@ton/core";
 import { describe, expect, it } from "vitest";
 import { createProofPayload, TonProofError, verifyTonProof } from "./ton-proof.js";
@@ -7,15 +7,23 @@ const secret = "test-secret";
 const domain = "nft-trip.example";
 const now = 1_800_000_000;
 
-function walletProof(telegramId = 42, proofDomain = domain) {
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  const rawPublicKey = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+function rawKey(publicKey: KeyObject): Buffer {
+  return publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+}
+
+function walletProof(
+  telegramId = 42,
+  proofDomain = domain,
+  keys = generateKeyPairSync("ed25519"),
+  storedKey = rawKey(keys.publicKey),
+  keyOffset = 64
+) {
+  const { privateKey } = keys;
   const stateInit = {
     code: beginCell().storeUint(0xc0de, 16).endCell(),
     data: beginCell()
-      .storeUint(0, 32)
-      .storeUint(698983191, 32)
-      .storeBuffer(rawPublicKey)
+      .storeUint(0, keyOffset)
+      .storeBuffer(storedKey)
       .storeBit(0)
       .endCell()
   };
@@ -60,34 +68,42 @@ function walletProof(telegramId = 42, proofDomain = domain) {
 }
 
 describe("verifyTonProof", () => {
-  it("accepts a proof signed by the wallet key", () => {
+  const options = { secret, telegramId: 42, domain, nowSeconds: now };
+
+  it("accepts a proof signed by the wallet key", async () => {
     const request = walletProof();
-    expect(verifyTonProof(request, { secret, telegramId: 42, domain, nowSeconds: now })).toBe(
-      request.address
+    await expect(verifyTonProof(request, options)).resolves.toBe(request.address);
+  });
+
+  it("accepts a Telegram Wallet key stored at bit 72", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const request = walletProof(42, domain, keys, rawKey(keys.publicKey), 72);
+    await expect(verifyTonProof(request, options)).resolves.toBe(request.address);
+  });
+
+  it("falls back to the on-chain key for rotated wallets", async () => {
+    const keys = generateKeyPairSync("ed25519");
+    const request = walletProof(42, domain, keys, randomBytes(32));
+    await expect(verifyTonProof(request, options)).rejects.toThrow("signature is invalid");
+    await expect(
+      verifyTonProof(request, { ...options, fetchPublicKey: async () => rawKey(keys.publicKey) })
+    ).resolves.toBe(request.address);
+  });
+
+  it("rejects a proof for an address the signer does not control", async () => {
+    const request = { ...walletProof(), address: walletProof().address };
+    await expect(verifyTonProof(request, options)).rejects.toThrow(TonProofError);
+  });
+
+  it("rejects a payload issued to another Telegram account", async () => {
+    await expect(verifyTonProof(walletProof(7), options)).rejects.toThrow(
+      "another Telegram account"
     );
   });
 
-  it("rejects a proof for an address the signer does not control", () => {
-    const request = { ...walletProof(), address: walletProof().address };
-    expect(() =>
-      verifyTonProof(request, { secret, telegramId: 42, domain, nowSeconds: now })
-    ).toThrow(TonProofError);
-  });
-
-  it("rejects a payload issued to another Telegram account", () => {
-    expect(() =>
-      verifyTonProof(walletProof(7), { secret, telegramId: 42, domain, nowSeconds: now })
-    ).toThrow("another Telegram account");
-  });
-
-  it("rejects a proof for another domain", () => {
-    expect(() =>
-      verifyTonProof(walletProof(42, "evil.example"), {
-        secret,
-        telegramId: 42,
-        domain,
-        nowSeconds: now
-      })
-    ).toThrow("another domain");
+  it("rejects a proof for another domain", async () => {
+    await expect(verifyTonProof(walletProof(42, "evil.example"), options)).rejects.toThrow(
+      "another domain"
+    );
   });
 });

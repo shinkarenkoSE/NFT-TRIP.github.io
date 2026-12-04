@@ -132,6 +132,7 @@ export default function App() {
           headers: authHeaders(),
           body: JSON.stringify({
             address: wallet!.account.address,
+            chain: wallet!.account.chain,
             walletStateInit: wallet!.account.walletStateInit,
             proof
           })

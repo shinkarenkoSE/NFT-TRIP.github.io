@@ -14,10 +14,16 @@ import {
   validateTelegramInitData,
   type TelegramUser
 } from "./telegram-auth.js";
-import { createProofPayload, TonProofError, verifyTonProof } from "./ton-proof.js";
+import {
+  createProofPayload,
+  fetchWalletPublicKey,
+  TonProofError,
+  verifyTonProof
+} from "./ton-proof.js";
 
 const walletSchema = z.object({
   address: z.string().regex(/^-?\d+:[0-9a-fA-F]{64}$/),
+  chain: z.enum(["-239", "-3"]).optional(),
   walletStateInit: z.string().min(1).max(4096),
   proof: z.object({
     timestamp: z.number().int().nonnegative(),
@@ -115,10 +121,11 @@ app.post("/api/wallet", async (request, response) => {
     const user = authenticate(getInitData(request.header("authorization")));
     await store.upsertTelegramUser(user);
     const walletProof = walletSchema.parse(request.body);
-    const address = verifyTonProof(walletProof, {
+    const address = await verifyTonProof(walletProof, {
       secret: proofSecret,
       telegramId: user.id,
-      domain: appDomain
+      domain: appDomain,
+      fetchPublicKey: fetchWalletPublicKey
     });
     if (bot && !(await isChannelMember(bot.api, config.CHANNEL_ID, user.id))) {
       throw new NotSubscribedError("Subscribe to the NFT TRIP channel first");
