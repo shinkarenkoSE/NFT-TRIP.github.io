@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { Address } from "@ton/core";
 import type { TelegramUser } from "./telegram-auth.js";
 
 export interface UserRecord {
@@ -68,11 +69,12 @@ export class UserStore {
   }
 
   async bindWallet(telegramId: number, address: string): Promise<UserRecord> {
-    const normalizedAddress = address.toLowerCase();
+    const normalizedAddress = Address.parse(address).toRawString();
     const owner = Object.values(this.data.users).find(
       (candidate) =>
         candidate.telegramId !== telegramId &&
-        candidate.walletAddress?.toLowerCase() === normalizedAddress
+        candidate.walletAddress !== undefined &&
+        Address.parse(candidate.walletAddress).toRawString() === normalizedAddress
     );
     if (owner) {
       throw new WalletAlreadyBoundError("Wallet is already linked to another Telegram account");
@@ -82,9 +84,12 @@ export class UserStore {
     if (!record) {
       throw new Error("Telegram user does not exist");
     }
+    if (record.walletAddress && Address.parse(record.walletAddress).toRawString() !== normalizedAddress) {
+      throw new WalletAlreadyBoundError("Telegram account already has another linked wallet");
+    }
 
     const now = new Date().toISOString();
-    record.walletAddress = address;
+    record.walletAddress = normalizedAddress;
     record.walletBoundAt = record.walletBoundAt ?? now;
     record.updatedAt = now;
     await this.persist();
@@ -92,12 +97,13 @@ export class UserStore {
   }
 
   private async persist(): Promise<void> {
-    this.writeQueue = this.writeQueue.then(async () => {
+    const write = this.writeQueue.then(async () => {
       await mkdir(dirname(this.filePath), { recursive: true });
       const temporaryPath = `${this.filePath}.tmp`;
       await writeFile(temporaryPath, JSON.stringify(this.data, null, 2), "utf8");
       await rename(temporaryPath, this.filePath);
     });
-    await this.writeQueue;
+    this.writeQueue = write.catch(() => undefined);
+    await write;
   }
 }
