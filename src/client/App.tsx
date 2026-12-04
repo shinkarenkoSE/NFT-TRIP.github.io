@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { TonConnectButton, useTonWallet } from "@tonconnect/ui-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { TonConnectButton, useTonConnectUI, useTonWallet } from "@tonconnect/ui-react";
 
 interface Profile {
   telegramId: number;
@@ -52,6 +52,8 @@ function LegalPage({ kind }: { kind: "terms" | "privacy" }) {
 
 export default function App() {
   const wallet = useTonWallet();
+  const [tonConnectUI] = useTonConnectUI();
+  const attemptedProof = useRef<string | undefined>(undefined);
   const [profile, setProfile] = useState<Profile>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
@@ -82,9 +84,44 @@ export default function App() {
   }, [loadProfile]);
 
   useEffect(() => {
-    if (!wallet?.account.address || !profile || profile.walletAddress || binding) {
+    if (!profile || profile.walletAddress) return;
+
+    let cancelled = false;
+    async function refreshPayload() {
+      tonConnectUI.setConnectRequestParameters({ state: "loading" });
+      try {
+        const response = await fetch("/api/wallet/proof-payload", { headers: authHeaders() });
+        const { payload } = await readResponse<{ payload: string }>(response);
+        if (!cancelled) {
+          tonConnectUI.setConnectRequestParameters({
+            state: "ready",
+            value: { tonProof: payload }
+          });
+        }
+      } catch {
+        if (!cancelled) tonConnectUI.setConnectRequestParameters(null);
+      }
+    }
+
+    void refreshPayload();
+    const timer = window.setInterval(() => void refreshPayload(), 10 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [tonConnectUI, profile]);
+
+  useEffect(() => {
+    if (!wallet || !profile || profile.walletAddress || binding) return;
+
+    const tonProof = wallet.connectItems?.tonProof;
+    if (!tonProof || !("proof" in tonProof)) {
+      void tonConnectUI.disconnect();
       return;
     }
+    const { proof } = tonProof;
+    if (attemptedProof.current === proof.signature) return;
+    attemptedProof.current = proof.signature;
 
     async function bindWallet() {
       setBinding(true);
@@ -93,7 +130,11 @@ export default function App() {
         const response = await fetch("/api/wallet", {
           method: "POST",
           headers: authHeaders(),
-          body: JSON.stringify({ address: wallet!.account.address })
+          body: JSON.stringify({
+            address: wallet!.account.address,
+            walletStateInit: wallet!.account.walletStateInit,
+            proof
+          })
         });
         setProfile(await readResponse<Profile>(response));
       } catch (caught) {
@@ -104,7 +145,7 @@ export default function App() {
     }
 
     void bindWallet();
-  }, [wallet, profile, binding]);
+  }, [wallet, profile, binding, tonConnectUI]);
 
   const displayName = useMemo(() => {
     if (profile?.username) return `@${profile.username}`;

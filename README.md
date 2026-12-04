@@ -7,7 +7,8 @@ MVP of the NFT TRIP Telegram bot and Mini App.
 - `/start` checks that the user is subscribed to the configured channel.
 - The Mini App authenticates users with signed Telegram `initData`.
 - Users connect a TON wallet through TON Connect; private keys stay in the wallet.
-- One wallet can be linked to only one Telegram account.
+- The wallet signs a TON Connect `ton_proof`; the server verifies it before linking. One wallet per Telegram account, and the first linked wallet cannot be replaced.
+- Wallet linking re-checks channel membership when `BOT_TOKEN` is set.
 
 Payments, NFT minting, sales and prize distribution are not part of this stage.
 
