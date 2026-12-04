@@ -238,11 +238,15 @@ export default function App() {
           <p className="eyebrow">ПЕРВЫЙ ЭТАП</p>
           <span>01 / 03</span>
         </div>
-        <div className="step step-done">
+        <div className={`step ${profile?.subscriptionVerified ? "step-done" : "step-active"}`}>
           <span>01</span>
           <div>
             <strong>Telegram-профиль</strong>
-            <p>Подписка на канал подтверждена</p>
+            <p>
+              {profile?.subscriptionVerified
+                ? "Подписка на канал подтверждена"
+                : "Подпишись на канал и нажми «Проверить подписку» в боте"}
+            </p>
           </div>
         </div>
         <div className={`step ${profile?.walletAddress ? "step-done" : "step-active"}`}>
