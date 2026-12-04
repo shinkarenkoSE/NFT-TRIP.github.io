@@ -23,7 +23,6 @@ export function validateTelegramInitData(
   }
 
   params.delete("hash");
-  params.delete("signature");
 
   const dataCheckString = [...params.entries()]
     .sort(([left], [right]) => left.localeCompare(right))

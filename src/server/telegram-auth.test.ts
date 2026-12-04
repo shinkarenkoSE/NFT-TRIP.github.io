@@ -28,6 +28,11 @@ describe("validateTelegramInitData", () => {
     });
   });
 
+  it("includes the signature field in the bot-token check", () => {
+    const initData = signedInitData({ signature: "ed25519-signature" });
+    expect(validateTelegramInitData(initData, botToken)).toMatchObject({ id: 42 });
+  });
+
   it("rejects modified data", () => {
     const tampered = signedInitData().replace("Ana", "Eve");
     expect(() => validateTelegramInitData(tampered, botToken)).toThrow(TelegramAuthError);
