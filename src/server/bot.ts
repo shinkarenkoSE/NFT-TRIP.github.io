@@ -1,4 +1,4 @@
-import { Bot, GrammyError, HttpError, InlineKeyboard } from "grammy";
+import { Api, Bot, GrammyError, HttpError, InlineKeyboard } from "grammy";
 import type { UserStore } from "./store.js";
 import type { TelegramUser } from "./telegram-auth.js";
 
@@ -23,6 +23,20 @@ function toTelegramUser(from: {
   return from;
 }
 
+export async function isChannelMember(
+  api: Api,
+  channelId: string,
+  userId: number
+): Promise<boolean> {
+  const member = await api.getChatMember(channelId, userId);
+  return (
+    member.status === "creator" ||
+    member.status === "administrator" ||
+    member.status === "member" ||
+    (member.status === "restricted" && member.is_member)
+  );
+}
+
 export function createBot(options: BotOptions): Bot {
   const bot = new Bot(options.token);
 
@@ -36,17 +50,12 @@ export function createBot(options: BotOptions): Bot {
     options.appBaseUrl
   );
 
-  async function isSubscribed(userId: number): Promise<boolean> {
-    const member = await bot.api.getChatMember(options.channelId, userId);
-    return (
-      member.status === "creator" ||
-      member.status === "administrator" ||
-      member.status === "member" ||
-      (member.status === "restricted" && member.is_member)
-    );
-  }
+  const isSubscribed = (userId: number) =>
+    isChannelMember(bot.api, options.channelId, userId);
 
-  bot.command("start", async (ctx) => {
+  const privateChat = bot.chatType("private");
+
+  privateChat.command("start", async (ctx) => {
     if (!ctx.from) return;
     await options.store.upsertTelegramUser(toTelegramUser(ctx.from));
 
@@ -67,7 +76,16 @@ export function createBot(options: BotOptions): Bot {
     });
   });
 
-  bot.callbackQuery("check_subscription", async (ctx) => {
+  bot.command("start", async (ctx) => {
+    await ctx.reply("NFT TRIP работает в личном чате с ботом.", {
+      reply_markup: new InlineKeyboard().url(
+        "Открыть бота",
+        `https://t.me/${ctx.me.username}?start=nft_trip`
+      )
+    });
+  });
+
+  privateChat.callbackQuery("check_subscription", async (ctx) => {
     if (!ctx.from) return;
     await options.store.upsertTelegramUser(toTelegramUser(ctx.from));
 
